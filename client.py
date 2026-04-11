@@ -1,6 +1,6 @@
 import socket, ssl, json, os, sys, time
-from protocol import send_message, recv_message
-from protocol import MSG_UPLOAD_REQUEST, MSG_DOWNLOAD_RESPONSE, MSG_ERROR
+from protocol import (send_message, recv_message,
+                      MSG_UPLOAD_REQUEST, MSG_DOWNLOAD_RESPONSE, MSG_ERROR)
 
 MASTER_HOST = 'localhost'
 MASTER_PORT = 9000
@@ -8,36 +8,49 @@ MASTER_PORT = 9000
 def upload_and_convert(filepath: str, target_format: str):
     if not os.path.exists(filepath):
         print(f"[ERROR] File not found: {filepath}")
-        return
+        return None, None
 
-    filename = os.path.basename(filepath)
-    with open(filepath, 'rb') as f:
-        file_data = f.read()
+    filename  = os.path.basename(filepath)
+    file_data = open(filepath, 'rb').read()
+    file_size = len(file_data)
 
-    print(f"[CLIENT] Uploading {filename} ({len(file_data)} bytes) for '{target_format}' conversion...")
+    print(f"\n[CLIENT] Uploading  : {filename}")
+    print(f"[CLIENT] Size       : {file_size} bytes")
+    print(f"[CLIENT] Convert to : {target_format}")
 
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.load_verify_locations('certs/server.crt')
 
     start = time.time()
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as raw_sock:
-        conn = ctx.wrap_socket(raw_sock, server_hostname=MASTER_HOST)
-        conn.connect((MASTER_HOST, MASTER_PORT))
-        print(f"[CLIENT] Connected to master (SSL ✓)")
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as raw:
+            conn = ctx.wrap_socket(raw, server_hostname=MASTER_HOST)
+            conn.connect((MASTER_HOST, MASTER_PORT))
+            print(f"[CLIENT] Connected to master (SSL ✓)")
 
-        # Build payload: JSON header + \n + file bytes
-        header  = json.dumps({'filename': filename, 'format': target_format}).encode()
-        payload = header + b'\n' + file_data
-        send_message(conn, MSG_UPLOAD_REQUEST, payload)
+            # Send file
+            h       = json.dumps({
+                'filename' : filename,
+                'format'   : target_format
+            }).encode()
+            payload = h + b'\n' + file_data
+            send_message(conn, MSG_UPLOAD_REQUEST, payload)
+            print(f"[CLIENT] File sent → waiting for conversion...")
 
-        # Wait for response
-        msg_type, result_payload = recv_message(conn)
+            # Get result
+            msg_type, result_payload = recv_message(conn)
+
+    except ssl.SSLError as e:
+        print(f"[SSL ERROR] {e}")
+        return None, None
+    except Exception as e:
+        print(f"[ERROR] {e}")
+        return None, None
 
     elapsed = time.time() - start
 
     if msg_type == MSG_DOWNLOAD_RESPONSE:
-        # Parse result header
         sep           = result_payload.index(b'\n')
         result_header = json.loads(result_payload[:sep])
         result_data   = result_payload[sep+1:]
@@ -48,17 +61,28 @@ def upload_and_convert(filepath: str, target_format: str):
         with open(out_path, 'wb') as f:
             f.write(result_data)
 
-        print(f"[CLIENT] ✅ Done in {elapsed:.2f}s → saved as: {out_path}")
+        print(f"[CLIENT] ✅ Done in {elapsed:.3f}s")
+        print(f"[CLIENT] Saved as  : {out_path}")
+        print(f"[CLIENT] Output size: {len(result_data)} bytes")
+        return out_path, elapsed
+
     elif msg_type == MSG_ERROR:
-        print(f"[CLIENT] ❌ Server error: {result_payload.decode()}")
-    else:
-        print(f"[CLIENT] ❌ Unexpected response type: {msg_type}")
+        print(f"[CLIENT] ❌ Error: {result_payload.decode()}")
+        return None, None
 
 if __name__ == '__main__':
     if len(sys.argv) != 3:
-        print("Usage: python client.py <filepath> <format>")
-        print("Formats: grayscale | txt | resize | uppercase")
-        print("Example: python client.py photo.jpg grayscale")
+        print("\nUsage: python client.py <filepath> <target_format>")
+        print("\nSupported conversions:")
+        print("  PDF  → txt")
+        print("  JPG  → png, pdf, grayscale")
+        print("  PNG  → jpg, pdf, grayscale")
+        print("  TXT  → pdf")
+        print("\nExamples:")
+        print("  python client.py document.pdf txt")
+        print("  python client.py photo.jpg png")
+        print("  python client.py image.png pdf")
+        print("  python client.py notes.txt pdf")
         sys.exit(1)
 
     upload_and_convert(sys.argv[1], sys.argv[2])

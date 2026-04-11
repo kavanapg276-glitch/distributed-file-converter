@@ -1,45 +1,84 @@
 from PIL import Image
-import io, fitz  # fitz = PyMuPDF
+import io, fitz
+from reportlab.pdfgen import canvas
+from reportlab.lib.pagesizes import letter
 
-def convert_file(filename: str, data: bytes, target_format: str) -> tuple[bytes, str]:
+SUPPORTED_CONVERSIONS = {
+    'pdf'  : ['txt'],
+    'jpg'  : ['png', 'pdf', 'grayscale'],
+    'jpeg' : ['png', 'pdf', 'grayscale'],
+    'png'  : ['jpg', 'pdf', 'grayscale'],
+    'txt'  : ['pdf'],
+}
+
+def get_supported_formats():
+    return SUPPORTED_CONVERSIONS
+
+def convert_file(filename: str, data: bytes, target_format: str) -> tuple:
     """
-    Convert file data and return (converted_bytes, output_filename)
-    Supported conversions:
-      - any image -> grayscale PNG
-      - PDF -> TXT
-      - TXT -> uppercase TXT (demo transform)
+    Convert file to target format
+    Returns: (converted_bytes, output_filename)
     """
     fname = filename.lower()
+    ext   = fname.rsplit('.', 1)[-1] if '.' in fname else ''
+    base  = filename.rsplit('.', 1)[0]
 
     try:
-        # IMAGE TO GRAYSCALE
-        if target_format == 'grayscale' and fname.endswith(('.png', '.jpg', '.jpeg', '.bmp')):
+        # ── PDF → TXT ─────────────────────────────────────────
+        if ext == 'pdf' and target_format == 'txt':
+            doc  = fitz.open(stream=data, filetype='pdf')
+            text = '\n'.join(page.get_text() for page in doc)
+            return text.encode('utf-8'), base + '.txt'
+
+        # ── JPG/JPEG/PNG → PNG ────────────────────────────────
+        elif ext in ('jpg', 'jpeg') and target_format == 'png':
+            img = Image.open(io.BytesIO(data)).convert('RGBA')
+            buf = io.BytesIO()
+            img.save(buf, format='PNG')
+            return buf.getvalue(), base + '.png'
+
+        # ── PNG → JPG ─────────────────────────────────────────
+        elif ext == 'png' and target_format == 'jpg':
+            img = Image.open(io.BytesIO(data)).convert('RGB')
+            buf = io.BytesIO()
+            img.save(buf, format='JPEG', quality=95)
+            return buf.getvalue(), base + '.jpg'
+
+        # ── JPG/PNG → PDF ─────────────────────────────────────
+        elif ext in ('jpg', 'jpeg', 'png') and target_format == 'pdf':
+            img = Image.open(io.BytesIO(data)).convert('RGB')
+            buf = io.BytesIO()
+            img.save(buf, format='PDF')
+            return buf.getvalue(), base + '.pdf'
+
+        # ── TXT → PDF ─────────────────────────────────────────
+        elif ext == 'txt' and target_format == 'pdf':
+            text  = data.decode('utf-8', errors='ignore')
+            buf   = io.BytesIO()
+            c     = canvas.Canvas(buf, pagesize=letter)
+            w, h  = letter
+            y     = h - 50
+            for line in text.splitlines():
+                if y < 50:
+                    c.showPage()
+                    y = h - 50
+                c.drawString(50, y, line[:100])
+                y -= 15
+            c.save()
+            return buf.getvalue(), base + '.pdf'
+
+        # ── ANY IMAGE → GRAYSCALE ─────────────────────────────
+        elif ext in ('jpg', 'jpeg', 'png') and target_format == 'grayscale':
             img = Image.open(io.BytesIO(data)).convert('L')
             buf = io.BytesIO()
             img.save(buf, format='PNG')
-            return buf.getvalue(), filename.rsplit('.', 1)[0] + '_gray.png'
-
-        # PDF TO TEXT
-        elif target_format == 'txt' and fname.endswith('.pdf'):
-            doc = fitz.open(stream=data, filetype='pdf')
-            text = '\n'.join(page.get_text() for page in doc)
-            return text.encode('utf-8'), filename.replace('.pdf', '.txt')
-
-        # IMAGE RESIZE (to 50%)
-        elif target_format == 'resize' and fname.endswith(('.png', '.jpg', '.jpeg')):
-            img = Image.open(io.BytesIO(data))
-            new_size = (img.width // 2, img.height // 2)
-            img = img.resize(new_size)
-            buf = io.BytesIO()
-            img.save(buf, format='PNG')
-            return buf.getvalue(), filename.rsplit('.', 1)[0] + '_resized.png'
-
-        # TEXT UPPERCASE
-        elif target_format == 'uppercase' and fname.endswith('.txt'):
-            return data.upper(), filename.replace('.txt', '_upper.txt')
+            return buf.getvalue(), base + '_grayscale.png'
 
         else:
-            raise ValueError(f"Unsupported conversion: {filename} -> {target_format}")
+            raise ValueError(
+                f"Unsupported conversion: .{ext} → {target_format}\n"
+                f"Supported: {SUPPORTED_CONVERSIONS}"
+            )
 
     except Exception as e:
         raise RuntimeError(f"Conversion failed: {e}")
